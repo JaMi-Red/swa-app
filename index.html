@@ -128,7 +128,7 @@ tfoot td{font-weight:600;background:var(--soft)}
 <script>
 /* ================= NASTAVENÍ =================
    1) Konfigurace z Firebase konzole: Project settings → Your apps → Web app → Config.
-   2) ADMIN_EMAILS: e-maily hlavních administrátorů (stejné musí být i v pravidlech firestore.rules).
+   2) ADMIN_EMAILS: e-mail(y) SPRÁVCE – nejvyšší oprávnění, vidí vše a historii (stejné musí být i v pravidlech firestore.rules).
    Bez konfigurace běží aplikace v ukázkovém režimu jen v tomto prohlížeči. */
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyAeWVC5Fz1cndmTgSZU_FZ_Z7bHkTb3w50",
@@ -138,7 +138,9 @@ const FIREBASE_CONFIG = {
   messagingSenderId: "11411639321",
   appId: "1:11411639321:web:0dca95d8609cfaefce2e88"
 };
-const ADMIN_EMAILS = ["michalvanek19@icloud.com"];
+const ADMIN_EMAILS = ["isimini@seznam.cz"];          // SPRÁVCE
+const ADMIN_ROLE_EMAILS = ["michalvanek19@icloud.com"]; // ADMINISTRÁTOR (ovládání a moduly, bez dat)
+const APP_VERSION = "2026-12-05";
 /* ============================================ */
 {
 const $=s=>document.querySelector(s);
@@ -165,7 +167,7 @@ const CATS=['OOPP','Pracovní oděv','Obuv','Materiál'];
 /* moduly a role */
 const MODS=[['rozpis','Rozpis směn'],['zam','Zaměstnanci (osobní a mzdové údaje)'],['mzdy','Mzdy'],['sklad','Sklad – stav a katalog'],['prijem','Sklad – příjem (naskladnění)'],['vydej','Sklad – výdej zaměstnancům']];
 const ROLES={
- admin:{n:'Administrátor',p:{}},
+ admin:{n:'Administrátor (jen ovládání, bez dat)',p:{}},
  vedouci:{n:'Vedoucí prodejny',p:{rozpis:'w',zam:'w',mzdy:'',sklad:'r',prijem:'',vydej:'w'}},
  skladnik:{n:'Skladník',p:{rozpis:'r',zam:'',mzdy:'',sklad:'w',prijem:'w',vydej:'w'}},
  ucetni:{n:'Mzdová účetní',p:{rozpis:'r',zam:'r',mzdy:'w',sklad:'',prijem:'',vydej:''}},
@@ -185,11 +187,11 @@ const CLOSED=['Nový rok','Velikonoční pondělí','Den vítězství','Den čes
 
 /* stav */
 const COLS=['emps','priv','shifts','adj','items','moves','users'];
-const S={emps:{},priv:{},shifts:{},adj:{},items:{},moves:{},users:{},settings:{...DEF}};
+const S={emps:{},priv:{},shifts:{},adj:{},items:{},moves:{},users:{},audit:{},modules:{},mrows:{},settings:{...DEF}};
 let db=null,fbAuth=null,fbApp=null,local=false,ready=false,needLogin=false,unsubs=[],subKey='';
-let me={uid:'',email:'',name:'',perms:{},admin:false,active:true};
+let me={uid:'',email:'',name:'',perms:{},admin:false,spravce:false,role:'',active:true};
 let week=monday(new Date()),month=today().slice(0,7),storeF='',skTab='stav',vydEmp='',zamTab='seznam';
-const FL={empQ:'',empStore:'',empType:'',empSt:'aktivni',conQ:'',conType:'',conSt:'',conStore:'',wkQ:'',payQ:'',payStore:'',payType:'',skQ:'',skCat:'',skLow:false,ktQ:'',ktCat:'',mvType:'',mvQ:'',mvFrom:'',mvTo:'',usrQ:'',usrSt:'',vydQ:'',empQst:'',coFrom:'',coTo:'',coStore:''};
+const FL={empQ:'',empStore:'',empType:'',empSt:'aktivni',conQ:'',conType:'',conSt:'',conStore:'',wkQ:'',payQ:'',payStore:'',payType:'',skQ:'',skCat:'',skLow:false,ktQ:'',ktCat:'',mvType:'',mvQ:'',mvFrom:'',mvTo:'',usrQ:'',usrSt:'',vydQ:'',auQ:'',auUser:'',auType:'',auCol:'',auFrom:'',auTo:'',empQst:'',coFrom:'',coTo:'',coStore:''};
 const norm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const hit=(q,...f)=>!q||f.some(x=>norm(x).includes(norm(q)));
 const fQ=(k,ph,lbl)=>`<label class="q">${lbl||'Hledat'}<input id="f_${k}" data-f="${k}" type="search" value="${esc(FL[k])}" placeholder="${esc(ph||'jméno…')}" autocomplete="off"></label>`;
@@ -201,19 +203,47 @@ const typeOpts=[['','Všechny poměry'],'HPP','DPČ','DPP'];
 const cnt=(n,all)=>`<span class="cnt">${n===all?n:n+' z '+all} záznamů</span>`;
 const clr=keys=>keys.some(k=>FL[k]&&!(k==='empSt'&&FL[k]==='aktivni'))?`<button class="btn sm" data-a="clrF" data-v="${keys.join(',')}">Zrušit filtr</button>`:'';
 const C=()=>S.settings;
-const can=(m,l)=>me.admin||(me.active!==false&&(l==='w'?me.perms[m]==='w':['r','w'].includes(me.perms[m])));
+const can=(m,l)=>me.spravce||(me.active!==false&&me.role!=='admin'&&(l==='w'?me.perms[m]==='w':['r','w'].includes(me.perms[m])));
+const ctl=()=>me.spravce||me.admin;
+const modsArr=all=>Object.entries(S.modules).map(([k,v])=>({...v,id:k})).filter(m=>all||m.active!==false).sort((a,b)=>(a.order??99)-(b.order??99)||(a.name||'').localeCompare(b.name||'','cs'));
+const allMods=()=>[...MODS,...modsArr().map(m=>['x_'+m.id,m.name+' (vlastní modul)'])];
 const canAny=(...m)=>m.some(x=>can(x));
 
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2800)}
 function setSync(t){$('#sync').textContent=t}
 function saveLocal(){try{localStorage.setItem('swa-app',JSON.stringify(S))}catch(e){}}
 function failW(e){toast(e&&(e.code==='permission-denied'||e.code==='invalid_argument')?'K této akci nemáte oprávnění.':'Uložení se nepovedlo, zkuste to znovu.')}
-async function put(col,id,obj){
+/* ---------- historie: přihlášení a změny ---------- */
+const COLN={emps:'Zaměstnanci',priv:'Osobní a mzdové údaje',shifts:'Rozpis směn',adj:'Mzdy – odměny a srážky',items:'Sklad – katalog',moves:'Sklad – pohyby',users:'Uživatelé a práva',settings:'Nastavení',modules:'Moduly (definice)',app:'Aplikace'};
+const SENS={priv:1,adj:1};const colName=c=>isM(c)?'Modul: '+((S.modules[mId(c)]||{}).name||''):(COLN[c]||'');
+function devInfo(){const u=navigator.userAgent||'';const os=/iPhone/.test(u)?'iPhone':/iPad/.test(u)?'iPad':/Android/.test(u)?'Android':/Mac OS X/.test(u)?'Mac':/Windows/.test(u)?'Windows':/Linux/.test(u)?'Linux':'jiné';
+ const br=/Edg\//.test(u)?'Edge':/OPR\//.test(u)?'Opera':/Firefox\//.test(u)?'Firefox':/CriOS|Chrome\//.test(u)?'Chrome':/Safari\//.test(u)?'Safari':'prohlížeč';
+ let tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){}
+ return {os,br,mob:/Mobi|iPhone|Android/.test(u),scr:(screen&&screen.width?screen.width+'×'+screen.height:''),lang:navigator.language||'',tz,txt:os+' · '+br+(tz?' · '+tz:'')}}
+function recLabel(col,id,o){o=o||{};const en=x=>(S.emps[x]||{}).name||'';
+ if(col==='emps')return o.name||en(id);if(col==='priv')return en(id);if(col==='shifts')return (en(o.emp)||'?')+' – '+fd(o.date)+(o.start?' '+o.start+'–'+o.end:'');
+ if(col==='adj')return en(id.split('_')[1])+' – '+id.split('_')[0];if(col==='items')return o.name||'';if(col==='moves')return (o.type==='prijem'?'příjem ':'výdej ')+((S.items[o.item]||{}).name||'')+' '+(o.qty||'')+(o.emp?' → '+en(o.emp):'');
+ if(col==='users')return o.name||o.email||'';if(col==='settings')return 'Nastavení firmy';if(col==='modules')return 'Modul '+(o.name||'');
+ if(isM(col)){const m=S.modules[mId(col)]||{},f=(m.fields||[])[0];return (m.name||'Modul')+': '+(f?String(o[f.k]??''):id)}return id}
+function diffFields(col,a,b){a=a||{};b=b||{};const out=[];for(const k of new Set([...Object.keys(a),...Object.keys(b)])){const x=JSON.stringify(a[k]??''),y=JSON.stringify(b[k]??'');if(x===y)continue;
+ if(SENS[col]||k==='q'||k==='docs')out.push(k);else out.push(k+': '+String(x).replace(/^"|"$/g,'').slice(0,40)+' → '+String(y).replace(/^"|"$/g,'').slice(0,40))}return out.slice(0,25)}
+function logAudit(e){const base={uid:me.uid||'local',email:me.email||'',name:me.name||'',dev:devInfo().txt,atLocal:new Date().toISOString()};const x={...base,...e};
+ if(db){try{db.collection('audit').add({...x,at:firebase.firestore.FieldValue.serverTimestamp()}).catch(()=>{})}catch(err){}}
+ else{S.audit={...S.audit,[uid()]:x};saveLocal()}}
+async function put(col,id,obj,silent){return put0(col,id,obj,silent)}
+const isM=col=>col.startsWith('mdata/');const mId=col=>col.split('/')[1];
+const getRec=(col,id)=>col==='settings'?S.settings:isM(col)?(S.mrows[mId(col)]||{})[id]:(S[col]||{})[id];
+async function put0(col,id,obj,silent){
+ const before=getRec(col,id);
  if(db){try{await (col==='settings'?db.collection('settings').doc('main'):db.collection(col).doc(id)).set(obj)}catch(e){failW(e);throw e}}
- else{if(col==='settings')S.settings={...DEF,...obj};else S[col]={...S[col],[id]:obj};saveLocal();render()}}
-async function del(col,id){
- if(db){try{await db.collection(col).doc(id).delete()}catch(e){failW(e)}}
- else{const o={...S[col]};delete o[id];S[col]=o;saveLocal();render()}}
+ else{if(col==='settings')S.settings={...DEF,...obj};else if(isM(col))S.mrows={...S.mrows,[mId(col)]:{...(S.mrows[mId(col)]||{}),[id]:obj}};else S[col]={...S[col],[id]:obj};saveLocal();render()}
+ if(!silent){const f=before?diffFields(col,before,obj):[];if(before&&!f.length)return;logAudit({type:before?'update':'create',col,doc:id,label:recLabel(col,id,obj),fields:f.filter(x=>!/^(emp|item|by|ts|color):/.test(x))})}}
+async function del(col,id,silent){
+ const before=getRec(col,id);
+ if(db){try{await db.collection(col).doc(id).delete()}catch(e){failW(e);return}}
+ else if(isM(col)){const o={...(S.mrows[mId(col)]||{})};delete o[id];S.mrows={...S.mrows,[mId(col)]:o};saveLocal();render()}
+ else{const o={...S[col]};delete o[id];S[col]=o;saveLocal();render()}
+ if(!silent)logAudit({type:'delete',col,doc:id,label:recLabel(col,id,before),fields:[]})}
 
 /* ---------- směny a mzdy ---------- */
 function segs(sh){const d=parse(sh.date),s=toMin(sh.start);let e=toMin(sh.end);if(e<=s)e+=1440;let night=0,we=0,hol=0;
@@ -270,7 +300,7 @@ function entitlement(emp,it,onDate){
 }
 
 /* ---------- navigace ---------- */
-function tabs(){const t=[];if(can('rozpis'))t.push(['rozpis','Rozpis směn']);if(can('zam')||can('vydej'))t.push(['zamestnanci','Zaměstnanci']);if(can('mzdy')){t.push(['mzdy','Mzdy']);t.push(['naklady','Náklady'])}if(canAny('sklad','prijem','vydej'))t.push(['sklad','Sklad OOPP']);if(me.admin){t.push(['uzivatele','Uživatelé a práva']);t.push(['nastaveni','Nastavení'])}return t}
+function tabs(){const t=[];if(can('rozpis'))t.push(['rozpis','Rozpis směn']);if(can('zam')||can('vydej'))t.push(['zamestnanci','Zaměstnanci']);if(can('mzdy')){t.push(['mzdy','Mzdy']);t.push(['naklady','Náklady'])}if(canAny('sklad','prijem','vydej'))t.push(['sklad','Sklad OOPP']);for(const m of modsArr())if(can('x_'+m.id))t.push(['m-'+m.id,m.name]);if(ctl()){t.push(['uzivatele','Uživatelé a práva']);t.push(['moduly','Moduly a systém']);t.push(['nastaveni','Nastavení'])}if(me.spravce)t.push(['historie','Historie a přihlášení']);return t}
 function route(){const t=tabs(),h=(location.hash||'').slice(1);return t.some(x=>x[0]===h)?h:(t[0]||['nic'])[0]}
 const emps=all=>Object.entries(S.emps).map(([k,v])=>({...v,...(S.priv[k]||{}),id:k})).filter(e=>all||e.active!==false).sort((a,b)=>(a.name||'').localeCompare(b.name||'','cs'));
 const col=e=>e.color||COLORS[0];
@@ -280,12 +310,12 @@ function render(){
  const app=$('#app');
  if(needLogin){app.innerHTML=vLogin();bindLogin();return}
  if(!ready){app.innerHTML='<p class="muted">Načítám data…</p>';return}
- if(!t.length){app.innerHTML='<div class="empty"><h2>Zatím nemáte přidělená práva</h2><p class="muted">Požádejte administrátora, aby vám v modulu Uživatelé a práva nastavil přístup.</p></div>';return}
+ if(!t.length){app.innerHTML='<div class="empty"><h2>Zatím nemáte přidělená práva</h2><p class="muted">Váš účet čeká, až vám správce v modulu Uživatelé a práva přidělí přístup.</p></div>';return}
  const ae=document.activeElement,aid=ae&&ae.id&&ae.id.startsWith('f_')?ae.id:'',ss=aid?ae.selectionStart:0,se=aid?ae.selectionEnd:0;
- app.innerHTML=r==='zamestnanci'?vEmps():r==='mzdy'?vPay():r==='naklady'?vCosts():r==='sklad'?vSklad():r==='uzivatele'?vUsers():r==='nastaveni'?vSet():vWeek();
+ app.innerHTML=r==='zamestnanci'?vEmps():r==='mzdy'?vPay():r==='naklady'?vCosts():r==='sklad'?vSklad():r==='uzivatele'?vUsers():r==='nastaveni'?vSet():r==='historie'?vAudit():r==='moduly'?vModAdmin():r.startsWith('m-')?vModule(r.slice(2)):vWeek();
  if(aid){const el=document.getElementById(aid);if(el){el.focus();try{el.setSelectionRange(ss,se)}catch(x){}}}
 }
-function emptyBox(t){return `<div class="empty"><h2>${t||'Zatím tu nic není'}</h2>${me.admin?'<p class="muted">Ukázková data vložíte v Nastavení.</p>':''}</div>`}
+function emptyBox(t){return `<div class="empty"><h2>${t||'Zatím tu nic není'}</h2>${me.spravce?'<p class="muted">Ukázková data vložíte v Nastavení.</p>':''}</div>`}
 
 /* ---------- Rozpis ---------- */
 function vWeek(){
@@ -687,8 +717,8 @@ function itemForm(it){
   if(!v.name)return;close();try{await put('items',it.id||uid(),v);toast('Uloženo.')}catch(x){}};
  const d=$('#itDel');if(d)d.onclick=()=>confirmBox('Smazat položku '+it.name+'? Pohyby zůstanou v historii.','Smazat',async()=>{await del('items',it.id);toast('Smazáno.')});
 }
-function moveTable(list){if(!list.length)return '';return `<div class="scroll"><table class="stack"><thead><tr><th>Datum</th><th>Typ</th><th>Položka</th><th class="n">Množství</th><th>Komu / doklad</th><th>Zapsal(a)</th>${me.admin?'<th></th>':''}</tr></thead><tbody>${list.map(x=>{const it=S.items[x.item]||{},e=S.emps[x.emp]||{};
- return `<tr><td>${fd(x.date)}</td><td>${x.type==='prijem'?'<span class="tag ok">příjem</span>':'<span class="tag">výdej</span>'}</td><td>${esc(it.name||'?')}${x.size?' · '+esc(x.size):''}</td><td class="n">${esc(num(x.qty))} ${esc(it.unit||'ks')}</td><td>${x.type==='vydej'?esc(e.name||'?')+(x.reason?' <span class="muted small">('+esc(x.reason)+')</span>':''):esc(x.doc||'')}${x.note?'<br><span class="muted small">'+esc(x.note)+'</span>':''}</td><td class="small">${esc(x.byName||'')}</td>${me.admin?`<td><button class="btn sm dan" data-a="delMove" data-id="${esc(x.id)}">Storno</button></td>`:''}</tr>`}).join('')}</tbody></table></div>`}
+function moveTable(list){if(!list.length)return '';return `<div class="scroll"><table class="stack"><thead><tr><th>Datum</th><th>Typ</th><th>Položka</th><th class="n">Množství</th><th>Komu / doklad</th><th>Zapsal(a)</th>${me.spravce?'<th></th>':''}</tr></thead><tbody>${list.map(x=>{const it=S.items[x.item]||{},e=S.emps[x.emp]||{};
+ return `<tr><td>${fd(x.date)}</td><td>${x.type==='prijem'?'<span class="tag ok">příjem</span>':'<span class="tag">výdej</span>'}</td><td>${esc(it.name||'?')}${x.size?' · '+esc(x.size):''}</td><td class="n">${esc(num(x.qty))} ${esc(it.unit||'ks')}</td><td>${x.type==='vydej'?esc(e.name||'?')+(x.reason?' <span class="muted small">('+esc(x.reason)+')</span>':''):esc(x.doc||'')}${x.note?'<br><span class="muted small">'+esc(x.note)+'</span>':''}</td><td class="small">${esc(x.byName||'')}</td>${me.spravce?`<td><button class="btn sm dan" data-a="delMove" data-id="${esc(x.id)}">Storno</button></td>`:''}</tr>`}).join('')}</tbody></table></div>`}
 function vPohyby(){
  const all=movesArr().filter(x=>can('sklad')||(x.type==='prijem'?can('prijem'):can('vydej')));
  const l=all.filter(x=>(!FL.mvType||x.type===FL.mvType)&&(!FL.mvFrom||x.date>=FL.mvFrom)&&(!FL.mvTo||x.date<=FL.mvTo)&&hit(FL.mvQ,(S.items[x.item]||{}).name,(S.emps[x.emp]||{}).name,x.doc,x.note,x.byName,x.size));
@@ -698,34 +728,126 @@ function vPohyby(){
 function vUsers(){
  const allU=Object.entries(S.users).map(([k,v])=>({...v,id:k})).sort((a,b)=>(a.name||a.email||'').localeCompare(b.name||b.email||'','cs'));
  const list=allU.filter(u=>(!FL.usrSt||(FL.usrSt==='blok'?u.active===false:FL.usrSt==='akt'?u.active!==false:u.role===FL.usrSt))&&hit(FL.usrQ,u.name,u.email));
- let h=`<div class="bar"><h2 class="grow">Uživatelé a práva</h2>${db?'<button class="btn pri" data-a="newUser">Nový uživatel</button>':''}</div>
- <div class="note">Administrátor vidí všechny moduly a nastavuje práva ostatním. Hlavní administrátoři jsou určeni e-mailem v konfiguraci aplikace a v pravidlech databáze (${esc(ADMIN_EMAILS.join(', '))}). Práva vynucuje databáze – uživatel bez práva data nenačte ani přes vývojářské nástroje.</div>`;
+ let h=`<div class="bar"><h2 class="grow">Uživatelé a práva</h2>${db&&me.spravce?'<button class="btn pri" data-a="newUser">Nový uživatel</button>':''}</div>
+ <div class="note"><b>Správce</b> (${esc(ADMIN_EMAILS.join(', '))}) má nejvyšší oprávnění: vidí všechna data, jako jediný přiděluje práva a dostává historii přihlášení a změn. <b>Administrátor</b> (${esc(ADMIN_ROLE_EMAILS.join(', '))} a uživatelé s rolí Administrátor) spravuje nastavení, vlastní moduly a systém, vidí seznam uživatelů, ale do zadaných dat (zaměstnanci, mzdy, směny, sklad) nevidí. <b>Ostatní</b> vidí jen moduly, které jim správce povolí. Práva vynucuje databáze.${me.spravce?'':' Práva může měnit jen správce.'}</div>`;
  if(!db)return h+'<div class="empty"><h2>Správa uživatelů vyžaduje Firebase</h2><p class="muted">V ukázkovém režimu jste přihlášen(a) jako administrátor. Po doplnění konfigurace Firebase zde budete zakládat uživatele a přidělovat jim práva.</p></div>';
  if(allU.length)h+=`<div class="fbar">${fQ('usrQ','jméno, e-mail…')}${fS('usrSt','Stav / role',[['','Všichni'],['akt','Aktivní'],['blok','Zablokovaní'],...Object.entries(ROLES).map(([k,r])=>[k,r.n])])}${clr(['usrQ','usrSt'])}${cnt(list.length,allU.length)}</div>`;
  if(!list.length)return h+emptyBox(allU.length?'Filtru neodpovídá žádný uživatel':'Zatím žádní další uživatelé');
- h+=`<div class="scroll"><table class="stack"><thead><tr><th>Jméno</th><th>E-mail</th><th>Role</th>${MODS.map(([k,n])=>`<th>${esc(n.split(' (')[0])}</th>`).join('')}<th>Stav</th></tr></thead><tbody>`;
+ h+=`<div class="scroll"><table class="stack"><thead><tr><th>Jméno</th><th>E-mail</th><th>Role</th>${allMods().map(([k,n])=>`<th>${esc(n.split(' (')[0])}</th>`).join('')}<th>Stav</th></tr></thead><tbody>`;
  const lv=v=>v==='w'?'<span class="tag ok">zápis</span>':v==='r'?'<span class="tag">čtení</span>':'<span class="muted">–</span>';
- for(const u of list){const adm=u.role==='admin'||ADMIN_EMAILS.includes(u.email);h+=`<tr class="click" data-a="editUser" data-id="${esc(u.id)}"><td><b>${esc(u.name||'')}</b></td><td>${esc(u.email||'')}</td><td>${esc((ROLES[u.role]||{}).n||u.role||'')}</td>${MODS.map(([k])=>`<td>${adm?'<span class="tag ok">vše</span>':lv((u.perms||{})[k])}</td>`).join('')}<td>${u.active===false?'<span class="tag bad">zablokován</span>':'<span class="tag ok">aktivní</span>'}</td></tr>`}
+ const last={};if(me.spravce)for(const a of Object.values(S.audit))if((a.type==='login'||a.type==='session')&&a.uid){const t=auTime(a);if(!last[a.uid]||t>last[a.uid].t)last[a.uid]={t,dev:a.dev}}
+ for(const u of list){const sp=ADMIN_EMAILS.map(x=>x.toLowerCase()).includes((u.email||'').toLowerCase()),adm=u.role==='admin'||ADMIN_ROLE_EMAILS.map(x=>x.toLowerCase()).includes((u.email||'').toLowerCase());h+=`<tr class="click" data-a="editUser" data-id="${esc(u.id)}"><td><b>${esc(u.name||'')}</b>${me.spravce&&last[u.id]?`<br><span class="muted small">naposledy ${esc(fdt(last[u.id].t))}</span>`:''}</td><td>${esc(u.email||'')}</td><td>${sp?'Správce':adm&&!u.role?'Administrátor':u.pending&&!u.role?'<span class="tag w">čeká na přidělení práv</span>':esc((ROLES[u.role]||{}).n||u.role||'')}</td>${allMods().map(([k])=>`<td>${sp?'<span class="tag ok">vše</span>':adm?'<span class="muted">bez dat</span>':lv((u.perms||{})[k])}</td>`).join('')}<td>${u.active===false?'<span class="tag bad">zablokován</span>':'<span class="tag ok">aktivní</span>'}</td></tr>`}
  return h+'</tbody></table></div>';
 }
 function userForm(u){
- const isNew=!u.id,p={...(u.perms||{})};
- open(`<h2>${isNew?'Nový uživatel':esc(u.name||u.email)}</h2><form id="usF"><div class="grid2"><label>Jméno<input name="name" required value="${esc(u.name||'')}"></label><label>E-mail (přihlašovací)<input type="email" name="email" required value="${esc(u.email||'')}" ${isNew?'':'readonly'}></label>
+ const isNew=!u.id,p={...(u.perms||{})},ro=!me.spravce,dis=ro?'disabled':'';
+ open(`<h2>${isNew?'Nový uživatel':esc(u.name||u.email)}</h2>${ro?'<div class="note">Práva a role může měnit jen správce.</div>':''}<form id="usF"><fieldset style="border:0;padding:0;margin:0" ${dis}><div class="grid2"><label>Jméno<input name="name" required value="${esc(u.name||'')}"></label><label>E-mail (přihlašovací)<input type="email" name="email" required value="${esc(u.email||'')}" ${isNew?'':'readonly'}></label>
  ${isNew?'<label>Dočasné heslo (min. 8 znaků)<input type="text" name="pw" minlength="8" required autocomplete="off"></label>':''}
  <label>Role<select name="role">${Object.entries(ROLES).map(([k,r])=>`<option value="${k}" ${k===(u.role||'zamestnanec')?'selected':''}>${r.n}</option>`).join('')}</select></label></div>
- <h3 style="margin-top:14px">Práva k modulům</h3><table class="perm"><tbody>${MODS.map(([k,n])=>`<tr><td>${esc(n)}</td><td style="width:150px"><select name="p_${k}"><option value="">bez přístupu</option><option value="r" ${p[k]==='r'?'selected':''}>čtení</option><option value="w" ${p[k]==='w'?'selected':''}>čtení i zápis</option></select></td></tr>`).join('')}</tbody></table>
- <p class="muted small">Výběrem role se práva předvyplní; potom je můžete upravit. Role Administrátor má přístup všude včetně správy uživatelů a nastavení.</p>
- <label class="chk"><input type="checkbox" name="active" ${u.active!==false?'checked':''}> Aktivní (odškrtnutím uživatele zablokujete)</label>
- <div class="acts">${isNew?'':'<button type="button" class="btn l" id="usRst">Poslat e-mail pro změnu hesla</button>'}<button type="button" class="btn" data-a="close">Zrušit</button><button class="btn pri">Uložit</button></div></form>`);
+ <h3 style="margin-top:14px">Práva k modulům</h3><table class="perm"><tbody>${allMods().map(([k,n])=>`<tr><td>${esc(n)}</td><td style="width:150px"><select name="p_${k}"><option value="">bez přístupu</option><option value="r" ${p[k]==='r'?'selected':''}>čtení</option><option value="w" ${p[k]==='w'?'selected':''}>čtení i zápis</option></select></td></tr>`).join('')}</tbody></table>
+ <p class="muted small">Výběrem role se práva předvyplní; potom je můžete upravit. Administrátor spravuje nastavení a vidí seznam uživatelů, ale žádná zadaná data – jeho práva k modulům se ignorují.</p>
+ <label class="chk"><input type="checkbox" name="active" ${u.active!==false?'checked':''}> Aktivní (odškrtnutím uživatele zablokujete)</label></fieldset>
+ <div class="acts">${isNew?'':'<button type="button" class="btn l" id="usRst">Poslat e-mail pro změnu hesla</button>'}<button type="button" class="btn" data-a="close">${ro?'Zavřít':'Zrušit'}</button>${ro?'':'<button class="btn pri">Uložit</button>'}</div></form>`);
  const f=$('#usF');
- f.role.onchange=()=>{const r=ROLES[f.role.value];if(!r||f.role.value==='vlastni')return;for(const[k]of MODS)f['p_'+k].value=f.role.value==='admin'?'w':(r.p[k]||'')};
- f.onsubmit=async ev=>{ev.preventDefault();const perms={};for(const[k]of MODS)perms[k]=f['p_'+k].value;
-  const v={name:f.name.value.trim(),email:f.email.value.trim().toLowerCase(),role:f.role.value,perms,active:f.active.checked};
+ const syncA=()=>{for(const[k]of allMods()){const el=f['p_'+k];el.disabled=ro||f.role.value==='admin';if(f.role.value==='admin')el.value=''}};
+ f.role.onchange=()=>{const r=ROLES[f.role.value];if(r&&f.role.value!=='vlastni')for(const[k]of allMods())f['p_'+k].value=r.p[k]||'';syncA()};syncA();
+ f.onsubmit=async ev=>{ev.preventDefault();if(ro)return;const perms={};for(const[k]of allMods())perms[k]=f.role.value==='admin'?'':f['p_'+k].value;
+  const v={name:f.name.value.trim(),email:f.email.value.trim().toLowerCase(),role:f.role.value,perms,active:f.active.checked,pending:false};
   try{let id=u.id;
    if(isNew){setSync('Zakládám účet…');const sec=firebase.apps.find(a=>a.name==='sec')||firebase.initializeApp(FIREBASE_CONFIG,'sec');const cr=await sec.auth().createUserWithEmailAndPassword(v.email,f.pw.value);id=cr.user.uid;await sec.auth().signOut()}
    await put('users',id,v);close();toast(isNew?'Uživatel založen. Předejte mu e-mail a dočasné heslo.':'Práva uložena.');setSync('Synchronizováno')}
   catch(x){setSync('Synchronizováno');toast(x&&x.code==='auth/email-already-in-use'?'Tento e-mail už má účet.':x&&x.code==='auth/weak-password'?'Heslo je příliš slabé.':'Uživatele se nepodařilo uložit.')}};
  const r=$('#usRst');if(r)r.onclick=async()=>{try{await fbAuth.sendPasswordResetEmail(u.email);toast('E-mail pro změnu hesla odeslán.')}catch(x){toast('E-mail se nepodařilo odeslat.')}};
+}
+
+function auTime(a){return a.at&&a.at.toDate?a.at.toDate():new Date(a.atLocal||0)}
+function fdt(d){return d.getDate()+'. '+(d.getMonth()+1)+'. '+d.getFullYear()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
+const AT={login:['přihlášení','ok'],session:['otevření aplikace',''],logout:['odhlášení',''],create:['vytvoření','ok'],update:['úprava','w'],'delete':['smazání','bad'],fail:['neúspěšné přihlášení','bad']};
+function vAudit(){
+ const all=Object.entries(S.audit).map(([k,v])=>({...v,id:k,t:auTime(v)})).sort((a,b)=>b.t-a.t);
+ const users=[...new Map(all.map(a=>[a.email||a.uid,a.name||a.email])).entries()];
+ const from=FL.auFrom?new Date(FL.auFrom+'T00:00'):null,to=FL.auTo?new Date(FL.auTo+'T23:59:59'):null;
+ const list=all.filter(a=>(!FL.auUser||(a.email||a.uid)===FL.auUser)&&(!FL.auType||(FL.auType==='prihl'?['login','session','logout','fail'].includes(a.type):FL.auType==='zmeny'?['create','update','delete'].includes(a.type):a.type===FL.auType))&&(!FL.auCol||a.col===FL.auCol||(FL.auCol==='mdata'&&isM(a.col||'')))&&(!from||a.t>=from)&&(!to||a.t<=to)&&hit(FL.auQ,a.label,a.name,a.email,(a.fields||[]).join(' '),a.dev));
+ const td=new Date();td.setHours(0,0,0,0);const wk=new Date(Date.now()-7*864e5);
+ const logT=all.filter(a=>['login','session'].includes(a.type)&&a.t>=td).length,chT=all.filter(a=>['create','update','delete'].includes(a.type)&&a.t>=td).length,act7=new Set(all.filter(a=>a.t>=wk).map(a=>a.email||a.uid)).size;
+ let h=`<div class="bar"><h2 class="grow">Historie přihlášení a změn</h2></div>
+ <div class="note">Tuto stránku vidí jen správce. Zaznamenává se každé přihlášení a otevření aplikace (čas, zařízení, prohlížeč, časové pásmo) a každá změna dat (kdo, kdy, který záznam a která pole). U osobních a mzdových údajů se ukládají jen názvy změněných polí, ne jejich hodnoty. Záznamy nelze upravit ani smazat.</div>
+ <div class="kpi"><div><span>Přihlášení dnes</span><b>${logT}</b></div><div><span>Změn dnes</span><b>${chT}</b></div><div><span>Aktivních uživatelů za 7 dní</span><b>${act7}</b></div></div>
+ <div class="fbar">${fQ('auQ','záznam, pole, zařízení…')}${fS('auUser','Uživatel',[['','Všichni'],...users.map(([k,n])=>[k,n||k])])}${fS('auType','Akce',[['','Vše'],['prihl','Přihlášení a odhlášení'],['zmeny','Všechny změny'],['create','Vytvoření'],['update','Úpravy'],['delete','Smazání']])}${fS('auCol','Modul',[['','Všechny moduly'],...Object.entries(COLN),['mdata','Vlastní moduly – data']])}${fD('auFrom','Od')}${fD('auTo','Do')}${clr(['auQ','auUser','auType','auCol','auFrom','auTo'])}${cnt(list.length,all.length)}</div>`;
+ if(!list.length)return h+emptyBox(all.length?'Filtru neodpovídá žádný záznam':'Zatím žádné záznamy');
+ h+=`<div class="scroll"><table class="stack"><thead><tr><th>Čas</th><th>Uživatel</th><th>Akce</th><th>Modul</th><th>Záznam</th><th>Změny</th><th>Zařízení</th></tr></thead><tbody>${list.slice(0,400).map(a=>{const[an,tg]=AT[a.type]||[a.type,''];
+  return `<tr><td style="white-space:nowrap">${esc(fdt(a.t))}</td><td><b>${esc(a.name||a.email||'?')}</b>${a.name&&a.email?'<br><span class="muted small">'+esc(a.email)+'</span>':''}</td><td><span class="tag ${tg}">${esc(an)}</span></td><td>${esc(colName(a.col||''))}</td><td>${esc(a.label||'')}</td><td class="small">${(a.fields||[]).map(x=>esc(x)).join('<br>')}</td><td class="small">${esc(a.dev||'')}</td></tr>`}).join('')}</tbody></table></div>${list.length>400?'<p class="muted small">Zobrazeno 400 nejnovějších – zužte filtr.</p>':''}`;
+ return h;
+}
+
+/* ---------- Vlastní moduly (definuje administrátor / správce) ---------- */
+const FT=[['text','Text'],['textarea','Delší text'],['number','Číslo'],['money','Částka (Kč)'],['date','Datum'],['select','Výběr ze seznamu'],['check','Ano / ne'],['emp','Zaměstnanec']];
+const fieldKey=(l,i)=>'f'+i+'_'+norm(l).replace(/[^a-z0-9]+/g,'').slice(0,12);
+function fmtVal(f,v){if(v===undefined||v===null||v==='')return '';if(f.t==='date')return fd(v);if(f.t==='money')return kc(+v||0);if(f.t==='number')return num(v);if(f.t==='check')return v?'ano':'ne';if(f.t==='emp')return (S.emps[v]||{}).name||'?';return String(v)}
+function vModule(id){
+ const m=S.modules[id];if(!m)return emptyBox('Modul neexistuje');const fs=m.fields||[],rows=Object.entries(S.mrows[id]||{}).map(([k,v])=>({...v,id:k})),ed=can('x_'+id,'w');
+ const fk='mq_'+id,sel=fs.find(f=>f.t==='select'),sk='ms_'+id;if(FL[fk]===undefined)FL[fk]='';if(FL[sk]===undefined)FL[sk]='';
+ const list=rows.filter(r=>(!sel||!FL[sk]||r[sel.k]===FL[sk])&&hit(FL[fk],...fs.map(f=>fmtVal(f,r[f.k])))).sort((a,b)=>String(b._ts||'').localeCompare(String(a._ts||'')));
+ const cols=(fs.filter(f=>f.list).length?fs.filter(f=>f.list):fs.slice(0,5));
+ let h=`<div class="bar"><h2 class="grow">${esc(m.name)}</h2>${rows.length?'<button class="btn" data-a="mcsv" data-id="'+esc(id)+'">Kopírovat jako CSV</button>':''}${ed?`<button class="btn pri" data-a="mrow" data-id="${esc(id)}">Nový záznam</button>`:''}</div>${m.desc?`<p class="muted" style="margin-top:-6px">${esc(m.desc)}</p>`:''}`;
+ if(!ed)h+='<div class="note">Modul máte jen ke čtení.</div>';
+ h+=`<div class="fbar">${fQ(fk,'hledat ve všech polích…')}${sel?fS(sk,sel.l,[['','Vše'],...(sel.o||'').split(',').map(x=>x.trim()).filter(Boolean)]):''}${clr([fk,sk])}${cnt(list.length,rows.length)}</div>`;
+ if(!list.length)return h+emptyBox(rows.length?'Filtru neodpovídá žádný záznam':'Zatím žádné záznamy');
+ return h+`<div class="scroll"><table class="stack"><thead><tr>${cols.map(f=>`<th${['number','money'].includes(f.t)?' class="n"':''}>${esc(f.l)}</th>`).join('')}</tr></thead><tbody>${list.map(r=>`<tr class="click" data-a="mrow" data-id="${esc(id)}" data-r="${esc(r.id)}">${cols.map(f=>`<td${['number','money'].includes(f.t)?' class="n"':''}>${esc(fmtVal(f,r[f.k]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function rowForm(id,rid){
+ const m=S.modules[id],fs=m.fields||[],r=rid?(S.mrows[id]||{})[rid]||{}:{},ed=can('x_'+id,'w'),dis=ed?'':'disabled';
+ const inp=f=>{const v=r[f.k]??'',req=f.req?'required':'',lab=esc(f.l)+(f.req?' *':'');
+  if(f.t==='textarea')return `<label style="grid-column:1/-1">${lab}<textarea name="${esc(f.k)}" ${req} ${dis}>${esc(v)}</textarea></label>`;
+  if(f.t==='select')return `<label>${lab}<select name="${esc(f.k)}" ${req} ${dis}><option value=""></option>${(f.o||'').split(',').map(x=>x.trim()).filter(Boolean).map(o=>`<option ${o===v?'selected':''}>${esc(o)}</option>`).join('')}</select></label>`;
+  if(f.t==='emp')return `<label>${lab}<select name="${esc(f.k)}" ${req} ${dis}><option value=""></option>${emps().map(e=>`<option value="${esc(e.id)}" ${e.id===v?'selected':''}>${esc(e.name)}</option>`).join('')}</select></label>`;
+  if(f.t==='check')return `<label class="chk"><input type="checkbox" name="${esc(f.k)}" ${v?'checked':''} ${dis}> ${esc(f.l)}</label>`;
+  return `<label>${lab}<input name="${esc(f.k)}" type="${f.t==='date'?'date':['number','money'].includes(f.t)?'number':'text'}" ${['number','money'].includes(f.t)?'step="any"':''} value="${esc(v)}" ${req} ${dis}></label>`};
+ open(`<h2>${esc(m.name)} – ${rid?'záznam':'nový záznam'}</h2><form id="mrF"><div class="grid2">${fs.map(inp).join('')}</div>
+ ${rid&&r._by?`<p class="muted small">Naposledy upravil(a) ${esc(r._by)}${r._ts?', '+esc(fdt(new Date(r._ts))):''}</p>`:''}
+ <div class="acts">${rid&&ed?'<button type="button" class="btn dan l" id="mrDel">Smazat</button>':''}<button type="button" class="btn" data-a="close">Zavřít</button>${ed?'<button class="btn pri">Uložit</button>':''}</div></form>`);
+ const f=$('#mrF');f.onsubmit=async ev=>{ev.preventDefault();if(!ed)return;const o={};for(const x of fs){const el=f[x.k];if(!el)continue;o[x.k]=x.t==='check'?el.checked:['number','money'].includes(x.t)?(el.value===''?'':+el.value):el.value.trim()}
+  o._by=me.name||me.email||'';o._ts=new Date().toISOString();close();try{await put('mdata/'+id+'/rows',rid||uid(),o);toast('Uloženo.')}catch(x){}};
+ const d=$('#mrDel');if(d)d.onclick=()=>confirmBox('Smazat tento záznam?','Smazat',async()=>{await del('mdata/'+id+'/rows',rid);toast('Smazáno.')});
+}
+function modCsv(id){const m=S.modules[id],fs=m.fields||[],rows=Object.values(S.mrows[id]||{});const q=v=>/[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
+ const t=[fs.map(f=>q(f.l)).join(';'),...rows.map(r=>fs.map(f=>q(fmtVal(f,r[f.k]))).join(';'))].join('\n');try{navigator.clipboard.writeText(t).then(()=>toast('Zkopírováno.'),()=>toast('Kopírování nebylo povoleno.'))}catch(e){toast('Kopírování nebylo povoleno.')}}
+const ERRS=[];window.addEventListener('error',e=>{ERRS.unshift({t:new Date(),m:String(e.message||e.error||'chyba')+(e.lineno?' (ř. '+e.lineno+')':'')});ERRS.length=Math.min(ERRS.length,30)});
+window.addEventListener('unhandledrejection',e=>{ERRS.unshift({t:new Date(),m:'Nevyřízená chyba: '+String((e.reason&&(e.reason.code||e.reason.message))||e.reason)});ERRS.length=Math.min(ERRS.length,30)});
+function vModAdmin(){
+ const ms=modsArr(true);
+ let h=`<div class="bar"><h2 class="grow">Moduly a systém</h2><button class="btn pri" data-a="modEdit" data-id="">Nový modul</button></div>
+ <div class="note">Zde administrátor a správce zakládají vlastní moduly – evidence a formuláře s vlastními poli (např. revize hasicích přístrojů, evidence klíčů, reklamace, kontrolní listy). Data, která do modulu zadají ostatní, administrátor nevidí. <b>Přístup k modulu přiděluje správce</b> v Uživatelé a práva.</div>`;
+ h+=ms.length?`<div class="scroll"><table class="stack"><thead><tr><th>Modul</th><th>Pole</th><th>Stav</th><th>Pořadí</th></tr></thead><tbody>${ms.map(m=>`<tr class="click" data-a="modEdit" data-id="${esc(m.id)}"><td><b>${esc(m.name)}</b>${m.desc?'<br><span class="muted small">'+esc(m.desc)+'</span>':''}</td><td class="small">${(m.fields||[]).map(f=>esc(f.l)).join(', ')}</td><td>${m.active===false?'<span class="tag">vypnutý</span>':'<span class="tag ok">aktivní</span>'}</td><td>${esc(m.order??'')}</td></tr>`).join('')}</tbody></table></div>`:emptyBox('Zatím žádné vlastní moduly');
+ const cntC=c=>Object.keys(S[c]||{}).length;
+ h+=`<h3 style="margin-top:24px">Systém a diagnostika</h3><div class="panel small"><div class="grid3">
+ <div><span class="muted">Verze aplikace</span><br><b>${esc(APP_VERSION)}</b></div><div><span class="muted">Režim</span><br><b>${db?'Firebase – projekt '+esc(FIREBASE_CONFIG.projectId):'ukázkový (jen tento prohlížeč)'}</b></div><div><span class="muted">Stav připojení</span><br><b>${esc($('#sync').textContent||'')}</b></div>
+ <div><span class="muted">Přihlášen(a)</span><br><b>${esc(me.email||me.name||'')}</b> · ${me.spravce?'správce':me.admin?'administrátor':esc(me.role||'')}</div><div><span class="muted">Zařízení</span><br><b>${esc(devInfo().txt)}</b></div><div><span class="muted">Vlastní moduly</span><br><b>${ms.length}</b></div></div>
+ <h3 style="margin-top:16px">Chyby v tomto prohlížeči</h3>${ERRS.length?`<ul>${ERRS.map(e=>`<li>${esc(fdt(e.t))} – ${esc(e.m)}</li>`).join('')}</ul>`:'<p class="muted">Žádné chyby od načtení stránky.</p>'}
+ <div class="bar" style="margin-top:10px"><button class="btn" data-a="reloadApp">Načíst aplikaci znovu</button><button class="btn" data-a="clearCache">Vymazat místní mezipaměť a načíst znovu</button></div>
+ <p class="muted">Opravy kódu aplikace se dělají v souboru <code>index.html</code> v repozitáři GitHub a pravidla přístupu ve Firebase (Firestore → Rules). Administrátor k tomu potřebuje přístup do repozitáře a do projektu Firebase – ten mu udělí vlastník projektu.</p></div>`;
+ return h;
+}
+function modForm(id){
+ const m=id?{...S.modules[id]}:{name:'',desc:'',active:true,order:10,fields:[{k:'',l:'Název',t:'text',req:true,list:true}]};
+ let fs=(m.fields||[]).map(f=>({...f}));
+ const rowH=(f,i)=>`<tr><td><input data-i="${i}" data-p="l" value="${esc(f.l)}" placeholder="název pole" required></td><td><select data-i="${i}" data-p="t">${FT.map(([v,n])=>`<option value="${v}" ${f.t===v?'selected':''}>${n}</option>`).join('')}</select></td><td><input data-i="${i}" data-p="o" value="${esc(f.o||'')}" placeholder="${f.t==='select'?'možnosti oddělené čárkou':'—'}" ${f.t==='select'?'':'disabled'}></td><td style="text-align:center"><input type="checkbox" data-i="${i}" data-p="req" ${f.req?'checked':''}></td><td style="text-align:center"><input type="checkbox" data-i="${i}" data-p="list" ${f.list?'checked':''}></td><td><button type="button" class="btn sm" data-mv="${i}" data-d="-1" aria-label="Nahoru">↑</button><button type="button" class="btn sm dan" data-rm="${i}" aria-label="Odebrat">×</button></td></tr>`;
+ open(`<h2>${id?'Upravit modul':'Nový modul'}</h2><form id="mdF"><div class="grid2"><label>Název modulu<input name="name" required value="${esc(m.name)}" placeholder="např. Revize hasicích přístrojů"></label><label>Pořadí v menu<input type="number" name="order" value="${esc(m.order??10)}"></label>
+ <label style="grid-column:1/-1">Popis (nepovinné)<input name="desc" value="${esc(m.desc||'')}"></label></div>
+ <h3 style="margin-top:14px">Pole formuláře</h3><div class="scroll"><table class="perm"><thead><tr><th>Název pole</th><th>Typ</th><th>Možnosti</th><th>Povinné</th><th>V tabulce</th><th></th></tr></thead><tbody id="mdRows"></tbody></table></div>
+ <div class="bar" style="margin-top:8px"><button type="button" class="btn" id="mdAdd">+ Přidat pole</button></div>
+ <label class="chk"><input type="checkbox" name="active" ${m.active!==false?'checked':''}> Modul je aktivní (zobrazí se v menu uživatelům s přístupem)</label>
+ <p class="muted small">Změna názvu pole nemaže uložená data. Odebrané pole se přestane zobrazovat, ale data v záznamech zůstanou.</p>
+ <div class="acts">${id?'<button type="button" class="btn dan l" id="mdDel">Smazat modul</button>':''}<button type="button" class="btn" data-a="close">Zrušit</button><button class="btn pri">Uložit modul</button></div></form>`,true);
+ const tb=$('#mdRows'),draw=()=>{tb.innerHTML=fs.map(rowH).join('')};draw();
+ tb.addEventListener('input',ev=>{const t=ev.target,i=+t.dataset.i,p=t.dataset.p;if(isNaN(i)||!p)return;fs[i][p]=t.type==='checkbox'?t.checked:t.value;if(p==='t')draw()});
+ tb.addEventListener('change',ev=>{const t=ev.target,i=+t.dataset.i,p=t.dataset.p;if(isNaN(i)||!p)return;fs[i][p]=t.type==='checkbox'?t.checked:t.value;if(p==='t')draw()});
+ tb.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;if(b.dataset.rm!==undefined){fs.splice(+b.dataset.rm,1);draw()}if(b.dataset.mv!==undefined){const i=+b.dataset.mv;if(i>0){[fs[i-1],fs[i]]=[fs[i],fs[i-1]];draw()}}});
+ $('#mdAdd').onclick=()=>{fs.push({k:'',l:'',t:'text',req:false,list:false});draw()};
+ const f=$('#mdF');f.onsubmit=async ev=>{ev.preventDefault();const clean=fs.filter(x=>String(x.l||'').trim()).map((x,i)=>({k:x.k||fieldKey(x.l,i+Date.now()%1000),l:String(x.l).trim(),t:x.t||'text',o:x.t==='select'?String(x.o||''):'',req:!!x.req,list:!!x.list}));
+  if(!clean.length)return toast('Přidejte alespoň jedno pole.');const v={name:f.name.value.trim(),desc:f.desc.value.trim(),order:+f.order.value||0,active:f.active.checked,fields:clean};if(!v.name)return;
+  close();try{await put('modules',id||uid(),v);toast('Modul uložen.'+(id?'':' Správce mu teď musí přidělit uživatele.'))}catch(x){}};
+ const d=$('#mdDel');if(d)d.onclick=()=>confirmBox('Smazat modul '+m.name+'? Zmizí z menu. Zadané záznamy zůstanou v databázi a modul lze znovu vytvořit jen jako nový.','Smazat modul',async()=>{await del('modules',id);toast('Modul smazán.')});
 }
 
 /* ---------- Nastavení (admin) ---------- */
@@ -743,7 +865,7 @@ function vSet(){
  <label>Kamerový systém – umístění kamer<input name="cctv" value="${esc(c.cctv??'prodejní plocha, pokladní zóna, sklad a vstupy do prodejny')}"></label><label>Kamerový systém – uchování záznamů (dní)<input type="number" min="1" name="cctvDays" value="${esc(c.cctvDays??3)}"></label></div>
  <p class="muted small">Doplňte přesný název firmy podle obchodního rejstříku (pole Název firmy nahoře, např. „SWA-Retail s.r.o.“).</p></div>
  <div class="panel"><h3>Příplatky a odvody (%)</h3><div class="grid3">${[['overtime','Přesčas'],['night','Noční práce'],['weekend','Víkend'],['holiday','Svátek'],['sp','Sociální zaměstnanec'],['zp','Zdravotní zaměstnanec'],['spE','Sociální firma'],['zpE','Zdravotní firma'],['sleva','Sleva na poplatníka Kč'],['kid1','1. dítě Kč'],['kid2','2. dítě Kč'],['kid3','3. a další dítě Kč']].map(([k,l])=>`<label>${l}<input type="number" step="0.1" min="0" name="${k}" value="${esc(c[k])}"></label>`).join('')}</div></div>
- <div class="bar"><button class="btn pri">Uložit nastavení</button><span class="grow"></span><button class="btn" type="button" data-a="demo">Vložit ukázková data</button><button class="btn dan" type="button" data-a="wipe">Smazat všechna data…</button></div></form>`;
+ <div class="bar"><button class="btn pri">Uložit nastavení</button><span class="grow"></span>${me.spravce?'<button class="btn" type="button" data-a="demo">Vložit ukázková data</button><button class="btn dan" type="button" data-a="wipe">Smazat všechna data…</button>':''}</div></form>`;
 }
 
 /* ---------- dialogy ---------- */
@@ -772,11 +894,11 @@ function wipeForm(){
  open(`<h2>Smazat všechna data</h2><p>Smaže se <b>${n}</b> záznamů: zaměstnanci, jejich osobní a mzdové údaje, směny, odměny a srážky, katalog skladu a všechny pohyby skladu.</p><p>Uživatelské účty a jejich práva ani nastavení firmy se <b>nemažou</b>.</p><p class="warns" style="list-style:none;padding-left:12px">Akci nelze vrátit zpět.</p>
  <form id="wpF"><label>Pro potvrzení napište SMAZAT<input name="c" autocomplete="off"></label><div class="acts"><button type="button" class="btn" data-a="close">Zrušit</button><button class="btn pri" style="background:var(--acc2);border-color:var(--acc2)">Smazat všechna data</button></div></form>`);
  $('#wpF').onsubmit=async ev=>{ev.preventDefault();if(ev.target.c.value.trim().toUpperCase()!=='SMAZAT')return toast('Napište SMAZAT.');close();let k=0;setSync('Mažu data…');
-  for(const c of C2)for(const id of Object.keys(S[c])){await del(c,id);k++;if(k%20===0)setSync('Mažu data… '+k+' / '+n)}
+  logAudit({type:'delete',col:'app',doc:'',label:'Smazána všechna data ('+n+' záznamů)',fields:[]});for(const c of C2)for(const id of Object.keys(S[c])){await del(c,id,1);k++;if(k%20===0)setSync('Mažu data… '+k+' / '+n)}
   setSync(local?'Ukázkový režim – data jen v tomto prohlížeči':'Synchronizováno');toast('Smazáno '+k+' záznamů.')};
 }
 async function demo(){
- setSync('Vkládám ukázková data…');const st=C().stores||DEF.stores;
+ setSync('Vkládám ukázková data…');logAudit({type:'create',col:'app',doc:'',label:'Vložena ukázková data',fields:[]});const put=(c,i,o)=>put0(c,i,o,1);const st=C().stores||DEF.stores;
  const E=[['Jana Nováková','vedoucí prodejny','HPP','month',42000,40,1,1,'M','39','7'],['Petr Dvořák','prodavač','HPP','hour',175,40,1,0,'L','43','9'],['Lucie Černá','prodavačka','HPP','hour',168,30,1,2,'S','38','7'],['Tomáš Marek','skladník','HPP','hour',165,40,1,0,'XL','45','10'],['Eva Králová','pokladní','DPČ','hour',160,15,0,0,'M','40','8']];
  const ids=[];for(let i=0;i<E.length;i++){const[n,r,t,w,a,wk,pr,k,c1,c2,c3]=E[i],id=uid();ids.push(id);
   await put('emps',id,{name:n,role:r,store:st[i<4?0:1]||st[0],type:t,weekly:wk,color:COLORS[i],szCloth:c1,szShoe:c2,szGlove:c3,active:true});
@@ -800,7 +922,7 @@ function csv(){const rows=[['Zaměstnanec','Poměr','Hodiny','Hrubá mzda','SP',
 /* ---------- události ---------- */
 document.addEventListener('click',ev=>{const t=ev.target.closest('[data-a]');if(!t)return;const a=t.dataset.a;
  if(a==='close')return close();
- if(a==='logout'){fbAuth&&fbAuth.signOut();return}
+ if(a==='logout'){logAudit({type:'logout',col:'app',doc:'',label:'Odhlášení',fields:[]});try{sessionStorage.removeItem('swa-sess')}catch(x){}setTimeout(()=>fbAuth&&fbAuth.signOut(),400);return}
  if(a==='wk'){const v=+t.dataset.v;week=v?addD(week,v):monday(new Date());render()}
  else if(a==='mo'){const d=parse(month+'-01');d.setMonth(d.getMonth()+ +t.dataset.v);month=ymd(d).slice(0,7);render()}
  else if(a==='newShift'){if(!emps().length)return toast('Nejdřív přidejte zaměstnance.');shiftForm({date:today(),emp:emps()[0].id,brk:30})}
@@ -811,6 +933,11 @@ document.addEventListener('click',ev=>{const t=ev.target.closest('[data-a]');if(
  else if(a==='card')card(t.dataset.id);
  else if(a==='docs')docForm(t.dataset.id);
  else if(a==='qform')qForm(t.dataset.id);
+ else if(a==='modEdit')modForm(t.dataset.id);
+ else if(a==='mrow')rowForm(t.dataset.id,t.dataset.r||'');
+ else if(a==='mcsv')modCsv(t.dataset.id);
+ else if(a==='reloadApp')location.reload();
+ else if(a==='clearCache'){try{localStorage.removeItem('swa-app');sessionStorage.clear()}catch(x){}(async()=>{try{if(firebase&&firebase.firestore)await firebase.firestore().clearPersistence().catch(()=>{})}catch(x){}location.reload()})()}
  else if(a==='coPreset'){const cur=today().slice(0,7);if(t.dataset.v==='y'){FL.coFrom=cur.slice(0,4)+'-01';FL.coTo=cur}else{FL.coTo=cur;FL.coFrom=ymAdd(cur,-11)}render()}
  else if(a==='zt'){ev.preventDefault();zamTab=t.dataset.v;render()}
  else if(a==='clrF'){for(const k of t.dataset.v.split(','))FL[k]=k==='empSt'?'aktivni':typeof FL[k]==='boolean'?false:'';render()}
@@ -846,19 +973,28 @@ function vLogin(){return `<div class="panel" style="max-width:420px;margin:6vh a
  <form id="loginF"><label>E-mail<input type="email" name="email" autocomplete="username" required></label><label style="margin-top:12px">Heslo<input type="password" name="pw" autocomplete="current-password" required></label>
  <p id="loginE" class="small" style="color:var(--acc2);min-height:1.5em"></p><button class="btn pri" style="width:100%">Přihlásit</button></form>
  <button class="btn" style="width:100%;margin-top:10px" id="forgot">Zapomenuté heslo</button></div>`}
-function bindLogin(){const f=$('#loginF');if(!f)return;f.onsubmit=async ev=>{ev.preventDefault();$('#loginE').textContent='';try{await fbAuth.signInWithEmailAndPassword(f.email.value.trim(),f.pw.value)}catch(e){$('#loginE').textContent=e&&e.code==='auth/too-many-requests'?'Příliš mnoho pokusů, zkuste to za chvíli.':'Špatný e-mail nebo heslo.'}};
+function bindLogin(){const f=$('#loginF');if(!f)return;f.onsubmit=async ev=>{ev.preventDefault();$('#loginE').textContent='';try{try{sessionStorage.setItem('swa-login','1')}catch(x){}await fbAuth.signInWithEmailAndPassword(f.email.value.trim(),f.pw.value)}catch(e){$('#loginE').textContent=e&&e.code==='auth/too-many-requests'?'Příliš mnoho pokusů, zkuste to za chvíli.':'Špatný e-mail nebo heslo.'}};
  $('#forgot').onclick=async()=>{const em=f.email.value.trim();if(!em)return $('#loginE').textContent='Nejdřív vyplňte e-mail.';try{await fbAuth.sendPasswordResetEmail(em)}catch(e){}$('#loginE').textContent='Pokud účet existuje, poslali jsme e-mail pro změnu hesla.'}}
-function whoBox(){$('#who').innerHTML=me.email||local?`<span>${esc(me.name||me.email||'Ukázkový režim')}${me.admin?' · admin':''}</span>${fbAuth?'<button data-a="logout">Odhlásit</button>':''}`:''}
+function whoBox(){$('#who').innerHTML=me.email||local?`<span>${esc(me.name||me.email||'Ukázkový režim')}${me.spravce?' · správce':me.admin?' · administrátor':''}</span>${fbAuth?'<button data-a="logout">Odhlásit</button>':''}`:''}
 function loadScript(src){return new Promise((ok,ko)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=ko;document.head.appendChild(s)})}
+let modUnsub=null,rowUnsubs={};
+function subMods(){
+ if(!db)return;
+ if(!modUnsub)modUnsub=db.collection('modules').onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.modules=o;subMods();render()},e=>console.warn('modules',e&&e.code));
+ const want=new Set(modsArr().filter(m=>can('x_'+m.id)).map(m=>m.id));
+ for(const id of Object.keys(rowUnsubs))if(!want.has(id)){rowUnsubs[id]();delete rowUnsubs[id];delete S.mrows[id]}
+ for(const id of want)if(!rowUnsubs[id])rowUnsubs[id]=db.collection('mdata/'+id+'/rows').onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.mrows={...S.mrows,[id]:o};render()},e=>console.warn('mrows',id,e&&e.code));
+}
 function subscribe(){
- const key=JSON.stringify([me.admin,me.active,me.perms]);if(key===subKey)return;subKey=key;
+ const key=JSON.stringify([me.admin,me.spravce,me.role,me.active,me.perms]);if(key===subKey)return;subKey=key;
  unsubs.forEach(f=>f());unsubs=[];for(const c of COLS)if(c!=='users')S[c]={};
  const want={emps:canAny('rozpis','zam','mzdy','vydej'),priv:canAny('zam','mzdy'),shifts:canAny('rozpis','zam','mzdy'),adj:can('mzdy'),items:canAny('sklad','prijem','vydej','zam','mzdy'),moves:canAny('sklad','prijem','vydej','zam','mzdy')};
  let pending=Object.values(want).filter(Boolean).length+1;const done=()=>{if(--pending<=0&&!ready){ready=true;setSync('Synchronizováno');render()}};
  const err=c=>e=>{console.warn(c,e&&e.code);done();if(e&&e.code==='permission-denied')setSync('Některá data nemáte oprávnění číst');render()};
  for(const[c,w]of Object.entries(want)){if(!w){done();continue}let first=true;unsubs.push(db.collection(c).onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S[c]=o;if(first){first=false;done()}render()},err(c)))}
  let f2=true;unsubs.push(db.collection('settings').doc('main').onSnapshot(d=>{S.settings={...DEF,...(d.exists?d.data():{})};if(f2){f2=false;done()}render()},err('settings')));
- if(me.admin)unsubs.push(db.collection('users').onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.users=o;render()},err('users')));
+ if(ctl())unsubs.push(db.collection('users').onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());S.users=o;render()},err('users')));
+ if(me.spravce)unsubs.push(db.collection('audit').orderBy('atLocal','desc').limit(1500).onSnapshot(s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data({serverTimestamps:'estimate'}));S.audit=o;render()},err('audit')));
  setTimeout(()=>{if(!ready){ready=true;setSync('Databáze neodpovídá – zkontrolujte, že má ve Firestore zapnuté Real-time updates');render()}},10000);
 }
 async function useFirebase(){
@@ -867,18 +1003,20 @@ async function useFirebase(){
  fbApp=firebase.initializeApp(FIREBASE_CONFIG);fbAuth=firebase.auth();db=firebase.firestore();
  let meUnsub=null;
  fbAuth.onAuthStateChanged(u=>{
-  meUnsub&&meUnsub();unsubs.forEach(f=>f());unsubs=[];subKey='';ready=false;for(const c of COLS)S[c]={};
-  if(!u){needLogin=true;me={uid:'',email:'',perms:{},admin:false};whoBox();setSync('Nepřihlášeno');render();return}
+  meUnsub&&meUnsub();unsubs.forEach(f=>f());unsubs=[];subKey='';ready=false;for(const c of COLS)S[c]={};modUnsub&&modUnsub();modUnsub=null;for(const k of Object.keys(rowUnsubs))rowUnsubs[k]();rowUnsubs={};S.modules={};S.mrows={};
+  if(!u){needLogin=true;me={uid:'',email:'',perms:{},admin:false,spravce:false,role:''};whoBox();setSync('Nepřihlášeno');render();return}
   needLogin=false;const em=(u.email||'').toLowerCase();
-  me={uid:u.uid,email:em,name:'',perms:{},admin:ADMIN_EMAILS.map(x=>x.toLowerCase()).includes(em),active:true};whoBox();render();
-  meUnsub=db.collection('users').doc(u.uid).onSnapshot(d=>{const x=d.exists?d.data():{};me.name=x.name||'';me.perms=x.perms||{};me.active=x.active!==false;me.admin=ADMIN_EMAILS.map(y=>y.toLowerCase()).includes(em)||(x.role==='admin'&&me.active);whoBox();subscribe();render()},
-   e=>{setSync('Chyba databáze: '+((e&&e.code)||'neznámá'));subscribe()});
+  const sp=ADMIN_EMAILS.map(x=>x.toLowerCase()).includes(em),ad=!sp&&ADMIN_ROLE_EMAILS.map(x=>x.toLowerCase()).includes(em);
+  me={uid:u.uid,email:em,name:'',perms:{},admin:ad,spravce:sp,role:ad?'admin':'',active:true};whoBox();render();
+  let logged=false;const logIn=()=>{if(logged)return;logged=true;let t='session';try{if(sessionStorage.getItem('swa-login')){t='login';sessionStorage.removeItem('swa-login')}else if(sessionStorage.getItem('swa-sess'))t='';sessionStorage.setItem('swa-sess','1')}catch(e){}if(t)logAudit({type:t,col:'app',doc:'',label:t==='login'?'Přihlášení e-mailem a heslem':'Otevření aplikace (uložené přihlášení)',fields:[devInfo().mob?'mobilní zařízení':'počítač',devInfo().scr?'obrazovka '+devInfo().scr:'',devInfo().lang?'jazyk '+devInfo().lang:''].filter(Boolean)})};
+  meUnsub=db.collection('users').doc(u.uid).onSnapshot(d=>{const x=d.exists?d.data():{};me.name=x.name||'';me.perms=x.perms||{};me.active=x.active!==false;me.role=ad?'admin':(x.role||'');me.admin=ad||(!sp&&x.role==='admin'&&me.active);if(!d.exists&&!sp){db.collection('users').doc(u.uid).set({name:'',email:em,role:'',perms:{},active:true,pending:true}).catch(()=>{})}if(ad&&me.active===false)me.admin=false;whoBox();logIn();subscribe();subMods();render()},
+   e=>{setSync('Chyba databáze: '+((e&&e.code)||'neznámá'));logIn();subscribe()});
   setTimeout(()=>{if(!subKey&&!needLogin){setSync('Databáze neodpovídá – zkontrolujte, že má zapnuté Real-time updates');subscribe()}},8000);
  });
 }
-function useLocal(){local=true;me={uid:'local',email:'',name:'Ukázkový režim (admin)',perms:{},admin:true,active:true};
- try{const d=JSON.parse(localStorage.getItem('swa-app')||'null');if(d)for(const k of COLS)S[k]=d[k]||{};if(d&&d.settings)S.settings={...DEF,...d.settings}}catch(e){}
- ready=true;whoBox();setSync('Ukázkový režim – data jen v tomto prohlížeči');render()}
+function useLocal(){local=true;me={uid:'local',email:'',name:'Ukázkový režim (správce)',perms:{},admin:false,spravce:true,role:'',active:true};
+ try{const d=JSON.parse(localStorage.getItem('swa-app')||'null');if(d){for(const k of COLS)S[k]=d[k]||{};S.audit=d.audit||{};S.modules=d.modules||{};S.mrows=d.mrows||{}}if(d&&d.settings)S.settings={...DEF,...d.settings}}catch(e){}
+ ready=true;whoBox();setSync('Ukázkový režim – data jen v tomto prohlížeči');logAudit({type:'session',col:'app',doc:'',label:'Otevření aplikace (ukázkový režim)',fields:[]});render()}
 if(FIREBASE_CONFIG.apiKey&&FIREBASE_CONFIG.projectId)useFirebase();else useLocal();
 render();
 }
